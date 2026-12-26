@@ -1,0 +1,27 @@
+name: Sync Fork
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          cp .github/workflows/sync.yml /tmp/sync.yml
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git remote add upstream https://github.com/Sycun/CyberStrikeAI.git
+          git fetch upstream
+          git checkout main
+          git reset --hard upstream/main
+          mkdir -p .github/workflows
+          cp /tmp/sync.yml .github/workflows/sync.yml
+          git add .github/workflows/sync.yml
+          git commit -m "Keep sync workflow" || true
+          git push origin main --force
