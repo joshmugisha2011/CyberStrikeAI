@@ -16,7 +16,7 @@ update:
 
 # 前端显示的版本号（可选，不填则显示默认版本）。一键更新完成后，会用新代码里这个文件的值
 # 同步更新你的 config.yaml 的 version 字段（页头版本号与静态资源缓存随代码走）。
-version: "v1.8.6"
+version: "v1.9.0"
 # 服务器配置
 server:
   host: 0.0.0.0 # 监听地址，0.0.0.0 表示监听所有网络接口
@@ -270,7 +270,7 @@ hitl:
   # 已决策审计日志保留天数（与 MCP 监控一致；省略默认 90；0 表示不自动清理）
   retention_days: 90
   # 按你环境里的真实工具名增删（与侧栏一致、小写不敏感）；不需要全局免审批可改为 []
-  tool_whitelist: [read_file, ls, list_dir, glob, grep, tool_search, upsert_project_fact, get_project_fact, list_project_facts, search_project_facts, list_vulnerabilities, get_vulnerability, get_asset, query_assets, list_knowledge_risk_types, get_tool_execution, wait_tool_execution, batch_task_list, batch_task_get, manage_webshell_list, c2_event, c2_file]
+  tool_whitelist: [read_file, ls, list_dir, glob, grep, tool_search, upsert_project_fact, get_project_fact, list_project_facts, search_project_facts, list_vulnerabilities, get_vulnerability, get_asset, query_assets, list_knowledge_risk_types, list_knowledge_items, get_knowledge_item, get_tool_execution, wait_tool_execution, batch_task_list, batch_task_get, manage_webshell_list, c2_event, c2_file]
   # audit_agent_prompt: |  # 审批模式；留空使用内置默认，可在「人机协同」页编辑。openai 后端作聊天提示词；typesafe 后端作为 Jev 组织策略
   # audit_agent_prompt_review_edit: |  # 审查编辑模式；留空使用内置默认
 
@@ -634,6 +634,21 @@ project:
   fact_index_path_max_runes: 10000
   fact_summary_max_runes: 24000
   default_inject_deprecated: false
+
+# ============================================
+# 数据飞轮（知识/Skill 自进化、工具战术路由、轨迹蒸馏与离线评测）
+# ============================================
+flywheel:
+  enabled: true                        # 启用飞轮信号采集、成果归因与脱敏蒸馏草稿
+  auto_draft_on_verdict: true          # 漏洞 confirmed / false_positive（带五维反证）或深度测评结项时后台生成待审草稿
+  auto_publish_high_confidence: false  # 默认关闭自动入全局库，经人工核对脱敏报告后再发布至知识库 / skills
+  ai_channel_id: ""                    # 留空复用默认 AI 通道，也可指定独立蒸馏模型通道 ID
+  knowledge_boost_weight: 0.15         # 知识检索后处理的实战效用分最大提权/降权幅度（0 = 仅统计不改排序）
+  tactical_routing:
+    enabled: true                      # 按脱敏技术栈/WAF 指纹聚合工具产出率并注入 CSAI_DATA 战术提示
+    min_sample_calls: 5                # 单指纹下工具调用达到该样本数后才生成路由建议
+    max_prompt_runes: 900              # 战术路由提示字符预算上限
+  dataset_dir: "data/flywheel"         # 导出 SFT/DPO 脱敏数据集与离线评测回放目录
 
 # ============================================
 # 一键更新（可选）
