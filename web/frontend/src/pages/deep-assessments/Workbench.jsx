@@ -1,11 +1,12 @@
 /** 深度测评工作台：状态控制、事件轮询与分区标签页。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Banner, Button, Space, Tabs, TextArea, Typography } from '@douyinfe/semi-ui';
-import { IconDelete, IconRefresh } from '@douyinfe/semi-icons';
+import { Banner, Button, Dropdown, Space, Tabs, TextArea, Typography } from '@douyinfe/semi-ui';
+import { IconDelete, IconMore, IconRefresh, IconTerminal } from '@douyinfe/semi-icons';
 import { api } from '../../lib/http';
 import { useT } from '../../lib/i18n';
 import { useAuth } from '../../lib/auth';
 import { useInterval, useResource } from '../../components/hooks';
+import AgentTerminalDrawer, { useAgentTerminalSessions } from '../../components/AgentTerminalDrawer';
 import {
     PageHeader, Drawer, ErrorBanner, StatusTag, confirmAction, toastError, toastSuccess, toastWarning
 } from '../../components/ui';
@@ -59,6 +60,12 @@ export default function Workbench({ id, tab, criterion, evidencePath, evidenceSt
     const [messageText, setMessageText] = useState('');
     const [configOpen, setConfigOpen] = useState(false);
     const [reopenOpen, setReopenOpen] = useState(false);
+    const [terminalDrawer, setTerminalDrawer] = useState({ open: false, filterConversationId: '' });
+    const termSessions = useAgentTerminalSessions({
+        assessmentId: id,
+        enabled: Boolean(id),
+        pollMs: 6000
+    });
     const messageTitle = messageMode === 'answer'
         ? t('deepAssessments.answer', null, '答复并继续')
         : t('deepAssessments.guidance', null, '补充线索或调整方向');
@@ -253,43 +260,121 @@ export default function Workbench({ id, tab, criterion, evidencePath, evidenceSt
         });
     };
 
+    const distillToFlywheel = async () => {
+        setBusy('flywheel');
+        try {
+            await api.post('/flywheel/distill', { assessment_id: id });
+            toastSuccess(t('flywheel.distilledToast', null, '已生成脱敏飞轮候选草稿，请前往「数据飞轮」审核发布'));
+        } catch (err) {
+            toastError(err);
+        } finally {
+            setBusy('');
+        }
+    };
+
+    const distillLadderCase = async () => {
+        setBusy('flywheel-ladder');
+        try {
+            const res = await api.post('/flywheel/eval/cases', { assessment_id: id });
+            const tier = res?.ladder?.tier_reached || 'T1';
+            const score = res?.ladder?.capability_score ?? 100;
+            toastSuccess(t('flywheel.ladderCaseCreated', { tier, score }));
+        } catch (err) {
+            toastError(err);
+        } finally {
+            setBusy('');
+        }
+    };
+
+    const moreMenu = [
+        ...(hasPermission('flywheel:write') ? [
+            {
+                node: 'item',
+                name: t('flywheel.distillAction', null, '提炼入飞轮'),
+                disabled: !task || Boolean(busy),
+                onClick: distillToFlywheel
+            },
+            {
+                node: 'item',
+                name: t('flywheel.distillLadderBtn'),
+                disabled: !task || Boolean(busy),
+                onClick: distillLadderCase
+            }
+        ] : []),
+        ...(!task?.archived ? [{
+            node: 'item',
+            name: t('deepAssessments.archive', null, '归档'),
+            disabled: !canWrite || Boolean(busy) || !canArchive(task),
+            onClick: () => runControl('archive')
+        }] : []),
+        {
+            node: 'item',
+            name: t('deepAssessments.delete', null, '删除'),
+            type: 'danger',
+            icon: <IconDelete />,
+            disabled: !canDelete || Boolean(busy) || !canDeleteTask(task),
+            onClick: removeTask
+        }
+    ];
+
+    const hasTerminalSessions = termSessions.totalCount > 0 || termSessions.activeCount > 0 || termSessions.takeoverCount > 0;
+
     const headerExtra = [
         task && canExecute ? <ProgressQuestions key={id} id={id} /> : null,
         <Button key="back" theme="borderless" onClick={onBack}>{t('deepAssessments.workbenchPage.backToList', null, '返回列表')}</Button>,
         <Button key="refresh" icon={<IconRefresh />} onClick={refreshAll} loading={resource.loading && !busy}>{t('deepAssessments.refresh', null, '刷新')}</Button>,
-        <Button
-            key="start"
-            theme="solid"
-            type="primary"
-            disabled={!canWrite || !canExecute || Boolean(busy) || !canStart(task)}
-            loading={busy === 'start'}
-            onClick={() => runControl('start')}
-        >
-            {t('deepAssessments.start', null, '开始 / 继续')}
-        </Button>,
-        <Button
-            key="pause"
-            disabled={!canWrite || Boolean(busy) || !canPause(task)}
-            loading={busy === 'pause'}
-            onClick={() => runControl('pause')}
-        >
-            {t('deepAssessments.pause', null, '暂停')}
-        </Button>,
-        <Button
-            key="cancel"
-            type="danger"
-            disabled={!canWrite || Boolean(busy) || !canCancel(task)}
-            loading={busy === 'cancel'}
-            onClick={() => runControl('cancel')}
-        >
-            {t('deepAssessments.cancel', null, '停止')}
-        </Button>,
-        canContinueStopped(task) ? (
+        hasTerminalSessions ? (
+            <Button
+                key="terminals"
+                theme={termSessions.takeoverCount > 0 ? 'solid' : 'light'}
+                type={termSessions.takeoverCount > 0 ? 'warning' : 'tertiary'}
+                icon={<IconTerminal />}
+                onClick={() => setTerminalDrawer({ open: true, filterConversationId: '' })}
+            >
+                {termSessions.activeCount > 0
+                    ? t('agentTerminal.headerCountBtn', { count: termSessions.activeCount })
+                    : t('agentTerminal.headerBtn')}
+            </Button>
+        ) : null,
+        !task?.archived && canStart(task) ? (
+            <Button
+                key="start"
+                theme="solid"
+                type="primary"
+                disabled={!canWrite || !canExecute || Boolean(busy)}
+                loading={busy === 'start'}
+                onClick={() => runControl('start')}
+            >
+                {t('deepAssessments.start', null, '开始 / 继续')}
+            </Button>
+        ) : null,
+        !task?.archived && canPause(task) ? (
+            <Button
+                key="pause"
+                disabled={!canWrite || Boolean(busy)}
+                loading={busy === 'pause'}
+                onClick={() => runControl('pause')}
+            >
+                {t('deepAssessments.pause', null, '暂停')}
+            </Button>
+        ) : null,
+        !task?.archived && canCancel(task) ? (
+            <Button
+                key="cancel"
+                type="danger"
+                disabled={!canWrite || Boolean(busy)}
+                loading={busy === 'cancel'}
+                onClick={() => runControl('cancel')}
+            >
+                {t('deepAssessments.cancel', null, '停止')}
+            </Button>
+        ) : null,
+        !task?.archived && canContinueStopped(task) ? (
             <Button key="continue" disabled={!canWrite || !canExecute || Boolean(busy)} loading={busy === 'continue-stopped'} onClick={() => runControl('continue-stopped')}>
                 {t('deepAssessments.continueStopped', null, '继续测评')}
             </Button>
         ) : null,
-        canReopen(task) ? (
+        !task?.archived && canReopen(task) ? (
             <Button key="reopen" theme="light" type="primary" disabled={!canWrite || !canExecute || Boolean(busy)} onClick={() => setReopenOpen(true)}>
                 {t('deepAssessments.workbenchPage.reopenAppend', null, '重开并追加目标')}
             </Button>
@@ -309,46 +394,24 @@ export default function Workbench({ id, tab, criterion, evidencePath, evidenceSt
                 {t('deepAssessments.syncLedgerBtn', null, '同步账本并归档会话')}
             </Button>
         ) : null,
-        <Button
-            key="archive"
-            disabled={!canWrite || Boolean(busy) || (task?.archived ? !canRestore(task) : !canArchive(task))}
-            loading={busy === 'archive' || busy === 'restore'}
-            onClick={() => runControl(task?.archived ? 'restore' : 'archive')}
-        >
-            {task?.archived
-                ? t('deepAssessments.restore', null, '恢复到列表')
-                : t('deepAssessments.archive', null, '归档')}
-        </Button>,
-        hasPermission('flywheel:write') ? (
+        task?.archived ? (
             <Button
-                key="flywheel"
-                loading={busy === 'flywheel'}
-                disabled={!task || Boolean(busy)}
-                onClick={async () => {
-                    setBusy('flywheel');
-                    try {
-                        await api.post('/flywheel/distill', { assessment_id: id });
-                        toastSuccess(t('flywheel.distilledToast', null, '已生成脱敏飞轮候选草稿，请前往「数据飞轮」审核发布'));
-                    } catch (err) {
-                        toastError(err);
-                    } finally {
-                        setBusy('');
-                    }
-                }}
+                key="restore"
+                disabled={!canWrite || Boolean(busy) || !canRestore(task)}
+                loading={busy === 'restore'}
+                onClick={() => runControl('restore')}
             >
-                {t('flywheel.distillAction', null, '提炼入飞轮')}
+                {t('deepAssessments.restore', null, '恢复到列表')}
             </Button>
         ) : null,
-        <Button
-            key="delete"
-            type="danger"
-            theme="borderless"
-            icon={<IconDelete />}
-            disabled={!canDelete || Boolean(busy) || !canDeleteTask(task)}
-            onClick={removeTask}
-        >
-            {t('deepAssessments.delete', null, '删除')}
-        </Button>
+        <Dropdown key="more" trigger="click" position="bottomRight" menu={moreMenu}>
+            <Button
+                icon={<IconMore />}
+                aria-label={t('mobile.moreActions', null, '更多操作')}
+                title={t('mobile.moreActions', null, '更多操作')}
+                loading={busy === 'flywheel' || busy === 'flywheel-ladder' || busy === 'archive'}
+            />
+        </Dropdown>
     ];
 
     return (
@@ -363,6 +426,8 @@ export default function Workbench({ id, tab, criterion, evidencePath, evidenceSt
                     {task?.archived ? <StatusTag status="archived" label={statusText(t, 'archived')} /> : null}
                     {task && needsReview(task) ? <StatusTag status="needs_review" label={statusText(t, 'needs_review')} /> : null}
                     {task ? <Text type="tertiary">{t('deepAssessments.workbenchPage.metaModel', null, '模型')} {resource.data?.model_channel_name || task.model || t('deepAssessments.default', null, '系统默认')}</Text> : null}
+                    {task?.model_profile && task.model_profile !== 'inherit' ? <Text type="tertiary">{`${t('deepAssessments.modelProfile.label')} ${t(`deepAssessments.modelProfile.${task.model_profile}`)}`}</Text> : null}
+                    {task?.agent_profile ? <Text type="tertiary">{`${t('deepAssessments.playbook.label')} ${task.pinned_playbook?.name || task.agent_profile}`}</Text> : null}
                     {task ? <Text type="tertiary">{t('deepAssessments.workbenchPage.metaConcurrency', null, '并发')} {task.concurrency || 2}</Text> : null}
                     {task?.proxy_mode ? <Text type="tertiary">{t('deepAssessments.workbenchPage.metaProxy', null, '代理')} {task.proxy_mode}</Text> : null}
                     {task?.role ? <Text type="tertiary">{t('deepAssessments.role', null, '角色')} {task.role}</Text> : null}
@@ -380,6 +445,22 @@ export default function Workbench({ id, tab, criterion, evidencePath, evidenceSt
                     bordered
                     closeIcon={null}
                     description={t('deepAssessments.workbenchPage.archivedBanner', null, '测评已归档。恢复到列表后才能继续控制、关联资产或补充方向。')}
+                />
+            ) : null}
+            {task?.status === 'waiting_window' ? (
+                <Banner
+                    type="warning"
+                    bordered
+                    closeIcon={null}
+                    className="assessment-banner"
+                    description={
+                        task.window_hold?.next_open_at
+                            ? t('deepAssessments.workbenchPage.waitingWindowNextBanner', {
+                                reason: task.window_hold.reason || '',
+                                next: formatDateTime(task.window_hold.next_open_at)
+                            })
+                            : (task.window_hold?.reason || t('deepAssessments.workbenchPage.waitingWindowBanner'))
+                    }
                 />
             ) : null}
             {task?.status === 'blocked' ? (
@@ -499,6 +580,7 @@ export default function Workbench({ id, tab, criterion, evidencePath, evidenceSt
                         revision={task.revision}
                         steps={task.steps}
                         canExecute={canExecute}
+                        onOpenTerminal={convId => setTerminalDrawer({ open: true, filterConversationId: convId || '' })}
                         onChanged={() => {
                             setReloadToken(value => value + 1);
                             resource.reload({ silent: true });
@@ -595,6 +677,14 @@ export default function Workbench({ id, tab, criterion, evidencePath, evidenceSt
                     loadEvents(true);
                     resource.reload({ silent: true });
                 }}
+            />
+
+            <AgentTerminalDrawer
+                visible={terminalDrawer.open}
+                assessmentId={id}
+                filterConversationId={terminalDrawer.filterConversationId}
+                onClose={() => setTerminalDrawer({ open: false, filterConversationId: '' })}
+                onSessionsChanged={() => termSessions.reload({ silent: true })}
             />
         </div>
     );

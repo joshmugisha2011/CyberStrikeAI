@@ -12,6 +12,7 @@ import { useDebounced, useInterval, useLocalStorage, useResource } from '../../c
 import { toastError, toastSuccess, toastWarning } from '../../components/ui';
 import ProjectFormModal from '../projects/project-form';
 import ArchiveLedgerDrawer from '../../features/conversation-archive/ArchiveLedgerDrawer';
+import AgentTerminalDrawer, { useAgentTerminalSessions } from '../../components/AgentTerminalDrawer';
 import ActiveTasksBar, { FINAL_TASK_STATUSES } from './ActiveTasksBar';
 import ChatHeader from './ChatHeader';
 import ChatSettings from './ChatSettings';
@@ -875,6 +876,12 @@ export default function Page() {
     const retryDetail = useCallback(() => (
         conversationId ? loadDetail(conversationId, { force: true }) : null
     ), [conversationId, loadDetail]);
+    const [terminalDrawer, setTerminalDrawer] = useState({ open: false, sessionId: '' });
+    const termSessions = useAgentTerminalSessions({
+        conversationId,
+        enabled: Boolean(conversationId),
+        pollMs: 6000
+    });
 
     return (
         <div className="chat-page">
@@ -893,12 +900,17 @@ export default function Page() {
                     archivePending={archivePending}
                     onToggleArchive={toggleArchive}
                     onOpenLedger={item => setLedgerTarget(item)}
+                    terminalCount={termSessions.activeCount}
+                    totalTerminalCount={termSessions.totalCount}
+                    takeoverCount={termSessions.takeoverCount}
+                    onOpenTerminals={() => setTerminalDrawer({ open: true, sessionId: '' })}
                     onRefresh={() => {
                         reloadActiveTasks.current?.({ silent: true, force: true });
                         reloadConversations.current?.();
                         if (conversationId) loadDetail(conversationId);
                         refreshHitl();
                         refreshPlan();
+                        void termSessions.reload({ silent: true });
                     }}
                 />
                 <div className="chat-panel">
@@ -915,11 +927,13 @@ export default function Page() {
                         conversationId={conversationId}
                         messages={detail.messages}
                         live={live}
+                        backgroundRunning={backgroundRunning}
                         loading={detail.loading || Boolean(conversationId && !detail.conversation && !detail.error)}
                         error={detail.error}
                         onRetry={retryDetail}
                         canDelete={canDelete}
                         onDeleteTurn={deleteTurn}
+                        onOpenTerminalSession={sid => setTerminalDrawer({ open: true, sessionId: sid || '' })}
                     />
                     {plan.running && plan.total > 0 && (
                         <div className="chat-plan-strip">
@@ -1050,6 +1064,13 @@ export default function Page() {
                 plan={plan}
                 loading={planLoading}
                 onRefresh={refreshPlan}
+            />
+            <AgentTerminalDrawer
+                visible={terminalDrawer.open && Boolean(conversationId)}
+                conversationId={conversationId}
+                initialSessionId={terminalDrawer.sessionId}
+                onClose={() => setTerminalDrawer({ open: false, sessionId: '' })}
+                onSessionsChanged={() => termSessions.reload({ silent: true })}
             />
         </div>
     );

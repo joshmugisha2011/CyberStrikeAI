@@ -1,10 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useResource } from '../../components/hooks';
 import { api } from '../../lib/http';
 import { resolveEffectiveVision } from '../../lib/model-channel';
 
 export const REASONING_MODES = ['default', 'off', 'on', 'auto'];
 export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const MODEL_PROFILES = ['inherit', 'eco', 'max', 'test'];
+
+export function modelProfileFromReasoning(mode, effort, overrideBlocked = false) {
+    if (overrideBlocked) return 'inherit';
+    if (mode === 'off') return 'test';
+    if (effort === 'low') return 'test';
+    if (effort === 'medium' || effort === 'high') return 'eco';
+    if (effort === 'xhigh' || effort === 'max') return 'max';
+    return 'inherit';
+}
 
 export function reasoningSummary(t, mode, effort) {
     if (mode !== 'off' && effort) {
@@ -39,6 +49,9 @@ export function useModelPreferences(canReadConfig) {
     const [storedChannel, setChannel] = useChatPreference('cyberstrike-chat-ai-channel', '');
     const [storedMode, setMode] = useChatPreference('cyberstrike-chat-reasoning-mode', 'default');
     const [storedEffort, setEffort] = useChatPreference('cyberstrike-chat-reasoning-effort', '');
+    useEffect(() => {
+        try { localStorage.removeItem('cyberstrike-chat-model-profile'); } catch { /* storage unavailable */ }
+    }, []);
     const fullConfig = useResource(({ signal } = {}) => api.get('/config', { include_tools: 0 }, { signal }), [canReadConfig], { skip: !canReadConfig });
     const aiData = fullConfig.data?.ai;
     const config = { ...fullConfig, data: aiData };
@@ -58,13 +71,15 @@ export function useModelPreferences(canReadConfig) {
     );
     const mode = REASONING_MODES.includes(storedMode) ? storedMode : 'default';
     const effort = REASONING_EFFORTS.includes(storedEffort) ? storedEffort : '';
+    const modelProfile = modelProfileFromReasoning(mode, effort, overrideBlocked);
     const reasoning = {
         mode: mode === 'default' ? undefined : mode,
         effort: mode === 'off' ? undefined : effort || undefined
     };
 
     return {
-        channel, channels, setChannel, config, mode, setMode, effort, setEffort, overrideBlocked,
+        channel, channels, setChannel, config, mode, setMode, effort, setEffort,
+        modelProfile, overrideBlocked,
         vision: {
             ready: visionReady,
             model: visionModel,

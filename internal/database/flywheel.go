@@ -162,11 +162,13 @@ type FlywheelEvalCase struct {
 	SourceProjectID       string    `json:"source_project_id,omitempty"`
 	SourceVulnerabilityID string    `json:"source_vulnerability_id,omitempty"`
 	SourceConversationID  string    `json:"source_conversation_id,omitempty"`
+	SourceAssessmentID    string    `json:"source_assessment_id,omitempty"`
 	VulnerabilityType     string    `json:"vulnerability_type"`
 	ExpectedVerdict       string    `json:"expected_verdict"`
 	TechTagsJSON          string    `json:"tech_tags_json"`
 	PromptText            string    `json:"prompt_text"`
 	FixturesJSON          string    `json:"fixtures_json"`
+	LadderCheckpointsJSON string    `json:"ladder_checkpoints_json"`
 	RedactionReportJSON   string    `json:"redaction_report_json"`
 	OwnerUserID           string    `json:"owner_user_id,omitempty"`
 	CreatedAt             time.Time `json:"created_at"`
@@ -175,27 +177,29 @@ type FlywheelEvalCase struct {
 
 // FlywheelEvalRun stores aggregate scorecard metrics for one offline evaluation run.
 type FlywheelEvalRun struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	AIChannelID     string     `json:"ai_channel_id"`
-	ModelLabel      string     `json:"model_label"`
-	FlywheelEnabled bool       `json:"flywheel_enabled"`
-	Status          string     `json:"status"`
-	CaseCount       int        `json:"case_count"`
-	TPCount         int        `json:"tp_count"`
-	TNCount         int        `json:"tn_count"`
-	FPCount         int        `json:"fp_count"`
-	FNCount         int        `json:"fn_count"`
-	RecallRate      float64    `json:"recall_rate"`
-	FPRejectionRate float64    `json:"fp_rejection_rate"`
-	AvgTurns        float64    `json:"avg_turns"`
-	AvgTokens       float64    `json:"avg_tokens"`
-	TotalDurationMS int64      `json:"total_duration_ms"`
-	DetailsJSON     string     `json:"details_json"`
-	ErrorMessage    string     `json:"error_message,omitempty"`
-	OwnerUserID     string     `json:"owner_user_id,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	CompletedAt     *time.Time `json:"completed_at,omitempty"`
+	ID                   string     `json:"id"`
+	Name                 string     `json:"name"`
+	AIChannelID          string     `json:"ai_channel_id"`
+	ModelLabel           string     `json:"model_label"`
+	FlywheelEnabled      bool       `json:"flywheel_enabled"`
+	Status               string     `json:"status"`
+	CaseCount            int        `json:"case_count"`
+	TPCount              int        `json:"tp_count"`
+	TNCount              int        `json:"tn_count"`
+	FPCount              int        `json:"fp_count"`
+	FNCount              int        `json:"fn_count"`
+	RecallRate           float64    `json:"recall_rate"`
+	FPRejectionRate      float64    `json:"fp_rejection_rate"`
+	AvgTurns             float64    `json:"avg_turns"`
+	AvgTokens            float64    `json:"avg_tokens"`
+	AvgCapabilityScore   float64    `json:"avg_capability_score"`
+	TierDistributionJSON string     `json:"tier_distribution_json"`
+	TotalDurationMS      int64      `json:"total_duration_ms"`
+	DetailsJSON          string     `json:"details_json"`
+	ErrorMessage         string     `json:"error_message,omitempty"`
+	OwnerUserID          string     `json:"owner_user_id,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	CompletedAt          *time.Time `json:"completed_at,omitempty"`
 }
 
 // FlywheelTrendPoint summarizes period-over-period quality and token efficiency metrics.
@@ -221,8 +225,10 @@ type FlywheelOverviewStats struct {
 	DatasetExportCount   int                  `json:"dataset_export_count"`
 	ConfirmedFindings    int                  `json:"confirmed_findings"`
 	FalsePosFindings     int                  `json:"false_positive_findings"`
-	OverallPrecisionRate float64              `json:"overall_precision_rate"`
-	TopItems             []FlywheelItemMetric `json:"top_items"`
+	OverallPrecisionRate     float64              `json:"overall_precision_rate"`
+	InitialBackfillCompleted bool                 `json:"initial_backfill_completed"`
+	LastBackfillAt           *time.Time           `json:"last_backfill_at,omitempty"`
+	TopItems                 []FlywheelItemMetric `json:"top_items"`
 	ReviewItems          []FlywheelItemMetric `json:"review_items"`
 	Trends               []FlywheelTrendPoint `json:"trends"`
 }
@@ -624,11 +630,11 @@ func (db *DB) RecordFlywheelExposure(itemKind, itemID, title, projectID, convers
 		return nil
 	}
 	now := time.Now().UTC()
-	if conversationID != "" || assessmentID != "" {
+	if projectID != "" || conversationID != "" || assessmentID != "" {
 		var exists int
 		_ = db.QueryRow(`SELECT COUNT(*) FROM flywheel_attributions
-			WHERE item_kind=? AND item_id=? AND conversation_id=? AND assessment_id=? AND outcome='exposed'`,
-			itemKind, itemID, strings.TrimSpace(conversationID), strings.TrimSpace(assessmentID)).Scan(&exists)
+			WHERE item_kind=? AND item_id=? AND project_id=? AND conversation_id=? AND assessment_id=? AND outcome='exposed'`,
+			itemKind, itemID, strings.TrimSpace(projectID), strings.TrimSpace(conversationID), strings.TrimSpace(assessmentID)).Scan(&exists)
 		if exists > 0 {
 			return nil
 		}
@@ -893,7 +899,7 @@ func (db *DB) RecordFlywheelToolOutcome(executionID, projectID, conversationID, 
 	return err
 }
 
-// MarkExecutionProductive upgrades recorded tool telemetry for executionIDs cited by verified facts or findings.
+// MarkExecutionProductive upgrades recorded tool telemetry for executionIDs (or deep_assessment_calls receipt IDs) cited by verified facts or findings.
 func (db *DB) MarkExecutionProductive(executionIDs ...string) error {
 	if db == nil || len(executionIDs) == 0 {
 		return nil
@@ -903,8 +909,13 @@ func (db *DB) MarkExecutionProductive(executionIDs ...string) error {
 		if id == "" {
 			continue
 		}
-		if _, err := db.Exec(`UPDATE flywheel_tool_outcomes SET outcome=? WHERE execution_id=? AND outcome=?`,
-			FlywheelToolProductive, id, FlywheelToolBenignEmpty); err != nil {
+		if _, err := db.Exec(`UPDATE flywheel_tool_outcomes SET outcome=?
+			WHERE outcome=? AND (
+				execution_id=?
+				OR execution_id='dac:'||?
+				OR execution_id IN (SELECT execution_id FROM deep_assessment_calls WHERE id=? AND execution_id<>'')
+			)`,
+			FlywheelToolProductive, FlywheelToolBenignEmpty, id, id, id); err != nil {
 			return err
 		}
 	}
@@ -1047,15 +1058,16 @@ func (db *DB) CreateFlywheelEvalCase(c *FlywheelEvalCase) (*FlywheelEvalCase, er
 	now := time.Now().UTC()
 	c.TechTagsJSON = normalizeJSONOrDefault(c.TechTagsJSON, "[]")
 	c.FixturesJSON = normalizeJSONOrDefault(c.FixturesJSON, "[]")
+	c.LadderCheckpointsJSON = normalizeJSONOrDefault(c.LadderCheckpointsJSON, "{}")
 	c.RedactionReportJSON = normalizeJSONOrDefault(c.RedactionReportJSON, "{}")
 	_, err := db.Exec(`INSERT INTO flywheel_eval_cases (
-		id, title, source_project_id, source_vulnerability_id, source_conversation_id,
-		vulnerability_type, expected_verdict, tech_tags_json, prompt_text, fixtures_json, redaction_report_json,
+		id, title, source_project_id, source_vulnerability_id, source_conversation_id, source_assessment_id,
+		vulnerability_type, expected_verdict, tech_tags_json, prompt_text, fixtures_json, ladder_checkpoints_json, redaction_report_json,
 		owner_user_id, created_at, updated_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.ID, strings.TrimSpace(c.Title), strings.TrimSpace(c.SourceProjectID), strings.TrimSpace(c.SourceVulnerabilityID),
-		strings.TrimSpace(c.SourceConversationID), strings.TrimSpace(c.VulnerabilityType), c.ExpectedVerdict,
-		c.TechTagsJSON, strings.TrimSpace(c.PromptText), c.FixturesJSON, c.RedactionReportJSON,
+		strings.TrimSpace(c.SourceConversationID), strings.TrimSpace(c.SourceAssessmentID), strings.TrimSpace(c.VulnerabilityType), c.ExpectedVerdict,
+		c.TechTagsJSON, strings.TrimSpace(c.PromptText), c.FixturesJSON, c.LadderCheckpointsJSON, c.RedactionReportJSON,
 		strings.TrimSpace(c.OwnerUserID), now, now)
 	if err != nil {
 		return nil, err
@@ -1067,11 +1079,15 @@ func (db *DB) GetFlywheelEvalCase(id string) (*FlywheelEvalCase, error) {
 	var c FlywheelEvalCase
 	var created, updated string
 	err := db.QueryRow(`SELECT id, title, source_project_id, source_vulnerability_id, source_conversation_id,
-		vulnerability_type, expected_verdict, tech_tags_json, prompt_text, fixtures_json, redaction_report_json,
+		COALESCE(source_assessment_id, ''),
+		vulnerability_type, expected_verdict, tech_tags_json, prompt_text, fixtures_json,
+		COALESCE(ladder_checkpoints_json, '{}'), redaction_report_json,
 		owner_user_id, created_at, updated_at
 		FROM flywheel_eval_cases WHERE id = ?`, strings.TrimSpace(id)).Scan(
 		&c.ID, &c.Title, &c.SourceProjectID, &c.SourceVulnerabilityID, &c.SourceConversationID,
-		&c.VulnerabilityType, &c.ExpectedVerdict, &c.TechTagsJSON, &c.PromptText, &c.FixturesJSON, &c.RedactionReportJSON,
+		&c.SourceAssessmentID,
+		&c.VulnerabilityType, &c.ExpectedVerdict, &c.TechTagsJSON, &c.PromptText, &c.FixturesJSON,
+		&c.LadderCheckpointsJSON, &c.RedactionReportJSON,
 		&c.OwnerUserID, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrFlywheelEvalCaseNotFound
@@ -1089,7 +1105,9 @@ func (db *DB) ListFlywheelEvalCases(limit int) ([]FlywheelEvalCase, error) {
 		limit = 100
 	}
 	rows, err := db.Query(`SELECT id, title, source_project_id, source_vulnerability_id, source_conversation_id,
-		vulnerability_type, expected_verdict, tech_tags_json, prompt_text, fixtures_json, redaction_report_json,
+		COALESCE(source_assessment_id, ''),
+		vulnerability_type, expected_verdict, tech_tags_json, prompt_text, fixtures_json,
+		COALESCE(ladder_checkpoints_json, '{}'), redaction_report_json,
 		owner_user_id, created_at, updated_at
 		FROM flywheel_eval_cases ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
@@ -1101,7 +1119,9 @@ func (db *DB) ListFlywheelEvalCases(limit int) ([]FlywheelEvalCase, error) {
 		var c FlywheelEvalCase
 		var created, updated string
 		if err := rows.Scan(&c.ID, &c.Title, &c.SourceProjectID, &c.SourceVulnerabilityID, &c.SourceConversationID,
-			&c.VulnerabilityType, &c.ExpectedVerdict, &c.TechTagsJSON, &c.PromptText, &c.FixturesJSON, &c.RedactionReportJSON,
+			&c.SourceAssessmentID,
+			&c.VulnerabilityType, &c.ExpectedVerdict, &c.TechTagsJSON, &c.PromptText, &c.FixturesJSON,
+			&c.LadderCheckpointsJSON, &c.RedactionReportJSON,
 			&c.OwnerUserID, &created, &updated); err != nil {
 			return nil, err
 		}
@@ -1138,16 +1158,19 @@ func (db *DB) CreateFlywheelEvalRun(r *FlywheelEvalRun) (*FlywheelEvalRun, error
 		r.Status = "running"
 	}
 	r.DetailsJSON = normalizeJSONOrDefault(r.DetailsJSON, "[]")
+	r.TierDistributionJSON = normalizeJSONOrDefault(r.TierDistributionJSON, "{}")
 	now := time.Now().UTC()
 	_, err := db.Exec(`INSERT INTO flywheel_eval_runs (
 		id, name, ai_channel_id, model_label, flywheel_enabled, status, case_count,
 		tp_count, tn_count, fp_count, fn_count, recall_rate, fp_rejection_rate,
-		avg_turns, avg_tokens, total_duration_ms, details_json, error_message, owner_user_id, created_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		avg_turns, avg_tokens, avg_capability_score, tier_distribution_json, total_duration_ms,
+		details_json, error_message, owner_user_id, created_at
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, strings.TrimSpace(r.Name), strings.TrimSpace(r.AIChannelID), strings.TrimSpace(r.ModelLabel),
 		boolToInt(r.FlywheelEnabled), r.Status, r.CaseCount,
 		r.TPCount, r.TNCount, r.FPCount, r.FNCount, r.RecallRate, r.FPRejectionRate,
-		r.AvgTurns, r.AvgTokens, r.TotalDurationMS, r.DetailsJSON, r.ErrorMessage, strings.TrimSpace(r.OwnerUserID), now)
+		r.AvgTurns, r.AvgTokens, r.AvgCapabilityScore, r.TierDistributionJSON, r.TotalDurationMS,
+		r.DetailsJSON, r.ErrorMessage, strings.TrimSpace(r.OwnerUserID), now)
 	if err != nil {
 		return nil, err
 	}
@@ -1160,13 +1183,16 @@ func (db *DB) CompleteFlywheelEvalRun(r *FlywheelEvalRun) error {
 	}
 	now := time.Now().UTC()
 	r.DetailsJSON = normalizeJSONOrDefault(r.DetailsJSON, "[]")
+	r.TierDistributionJSON = normalizeJSONOrDefault(r.TierDistributionJSON, "{}")
 	_, err := db.Exec(`UPDATE flywheel_eval_runs SET
-		status=?, case_count=?, tp_count=?, tn_count=?, fp_count=?, fn_count=?,
-		recall_rate=?, fp_rejection_rate=?, avg_turns=?, avg_tokens=?, total_duration_ms=?,
+		model_label=?, status=?, case_count=?, tp_count=?, tn_count=?, fp_count=?, fn_count=?,
+		recall_rate=?, fp_rejection_rate=?, avg_turns=?, avg_tokens=?,
+		avg_capability_score=?, tier_distribution_json=?, total_duration_ms=?,
 		details_json=?, error_message=?, completed_at=?
 		WHERE id=?`,
-		r.Status, r.CaseCount, r.TPCount, r.TNCount, r.FPCount, r.FNCount,
-		r.RecallRate, r.FPRejectionRate, r.AvgTurns, r.AvgTokens, r.TotalDurationMS,
+		strings.TrimSpace(r.ModelLabel), r.Status, r.CaseCount, r.TPCount, r.TNCount, r.FPCount, r.FNCount,
+		r.RecallRate, r.FPRejectionRate, r.AvgTurns, r.AvgTokens,
+		r.AvgCapabilityScore, r.TierDistributionJSON, r.TotalDurationMS,
 		r.DetailsJSON, r.ErrorMessage, now, strings.TrimSpace(r.ID))
 	return err
 }
@@ -1178,11 +1204,13 @@ func (db *DB) GetFlywheelEvalRun(id string) (*FlywheelEvalRun, error) {
 	var completed sql.NullString
 	err := db.QueryRow(`SELECT id, name, ai_channel_id, model_label, flywheel_enabled, status, case_count,
 		tp_count, tn_count, fp_count, fn_count, recall_rate, fp_rejection_rate,
-		avg_turns, avg_tokens, total_duration_ms, details_json, error_message, owner_user_id, created_at, completed_at
+		avg_turns, avg_tokens, COALESCE(avg_capability_score, 0), COALESCE(tier_distribution_json, '{}'),
+		total_duration_ms, details_json, error_message, owner_user_id, created_at, completed_at
 		FROM flywheel_eval_runs WHERE id = ?`, strings.TrimSpace(id)).Scan(
 		&r.ID, &r.Name, &r.AIChannelID, &r.ModelLabel, &fw, &r.Status, &r.CaseCount,
 		&r.TPCount, &r.TNCount, &r.FPCount, &r.FNCount, &r.RecallRate, &r.FPRejectionRate,
-		&r.AvgTurns, &r.AvgTokens, &r.TotalDurationMS, &r.DetailsJSON, &r.ErrorMessage, &r.OwnerUserID, &created, &completed)
+		&r.AvgTurns, &r.AvgTokens, &r.AvgCapabilityScore, &r.TierDistributionJSON,
+		&r.TotalDurationMS, &r.DetailsJSON, &r.ErrorMessage, &r.OwnerUserID, &created, &completed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrFlywheelEvalRunNotFound
 	}
@@ -1204,7 +1232,8 @@ func (db *DB) ListFlywheelEvalRuns(limit int) ([]FlywheelEvalRun, error) {
 	}
 	rows, err := db.Query(`SELECT id, name, ai_channel_id, model_label, flywheel_enabled, status, case_count,
 		tp_count, tn_count, fp_count, fn_count, recall_rate, fp_rejection_rate,
-		avg_turns, avg_tokens, total_duration_ms, details_json, error_message, owner_user_id, created_at, completed_at
+		avg_turns, avg_tokens, COALESCE(avg_capability_score, 0), COALESCE(tier_distribution_json, '{}'),
+		total_duration_ms, details_json, error_message, owner_user_id, created_at, completed_at
 		FROM flywheel_eval_runs ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -1218,7 +1247,8 @@ func (db *DB) ListFlywheelEvalRuns(limit int) ([]FlywheelEvalRun, error) {
 		var completed sql.NullString
 		if err := rows.Scan(&r.ID, &r.Name, &r.AIChannelID, &r.ModelLabel, &fw, &r.Status, &r.CaseCount,
 			&r.TPCount, &r.TNCount, &r.FPCount, &r.FNCount, &r.RecallRate, &r.FPRejectionRate,
-			&r.AvgTurns, &r.AvgTokens, &r.TotalDurationMS, &r.DetailsJSON, &r.ErrorMessage, &r.OwnerUserID, &created, &completed); err != nil {
+			&r.AvgTurns, &r.AvgTokens, &r.AvgCapabilityScore, &r.TierDistributionJSON,
+			&r.TotalDurationMS, &r.DetailsJSON, &r.ErrorMessage, &r.OwnerUserID, &created, &completed); err != nil {
 			return nil, err
 		}
 		r.FlywheelEnabled = fw != 0
@@ -1258,6 +1288,10 @@ func (db *DB) GetFlywheelOverviewStats() (*FlywheelOverviewStats, error) {
 	_ = db.QueryRow(`SELECT COUNT(*) FROM flywheel_eval_cases`).Scan(&st.EvalCaseCount)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM flywheel_eval_runs`).Scan(&st.EvalRunCount)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM flywheel_datasets`).Scan(&st.DatasetExportCount)
+	if _, doneAt, ok, err := db.GetFlywheelSyncState("initial_backfill_v1"); err == nil && ok {
+		st.InitialBackfillCompleted = true
+		st.LastBackfillAt = doneAt
+	}
 
 	_ = db.QueryRow(`SELECT
 		COALESCE(SUM(CASE WHEN status IN ('confirmed','fixed') THEN 1 ELSE 0 END), 0),
@@ -1366,4 +1400,37 @@ func (db *DB) ToolRoutingGuidelines(minCalls int) map[string]string {
 		}
 	}
 	return out
+}
+
+// GetFlywheelSyncState reads a persisted flywheel sync/backfill checkpoint by key.
+func (db *DB) GetFlywheelSyncState(syncKey string) (string, *time.Time, bool, error) {
+	if db == nil || strings.TrimSpace(syncKey) == "" {
+		return "", nil, false, nil
+	}
+	var summary, completedRaw string
+	err := db.QueryRow(`SELECT summary_json, completed_at FROM flywheel_sync_state WHERE sync_key = ?`, strings.TrimSpace(syncKey)).
+		Scan(&summary, &completedRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	t := parseDBTime(completedRaw)
+	return summary, &t, true, nil
+}
+
+// SaveFlywheelSyncState records or updates a persisted flywheel sync/backfill checkpoint.
+func (db *DB) SaveFlywheelSyncState(syncKey, summaryJSON string) error {
+	if db == nil || strings.TrimSpace(syncKey) == "" {
+		return nil
+	}
+	now := time.Now().UTC()
+	_, err := db.Exec(`INSERT INTO flywheel_sync_state (sync_key, summary_json, completed_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(sync_key) DO UPDATE SET
+			summary_json = excluded.summary_json,
+			completed_at = excluded.completed_at`,
+		strings.TrimSpace(syncKey), normalizeJSONOrDefault(summaryJSON, "{}"), now)
+	return err
 }

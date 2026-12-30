@@ -3,7 +3,7 @@ import {
     Banner, Button, Checkbox, Input, Select, Space, Switch, Tabs, Tag, TextArea, Typography
 } from '@douyinfe/semi-ui';
 import {
-    IconCheckCircleStroked, IconDelete, IconDownload, IconEdit, IconPlay, IconRefresh, IconSearch, IconUndo
+    IconCheckCircleStroked, IconDelete, IconDownload, IconEdit, IconPlay, IconRefresh, IconSearch, IconSync, IconUndo
 } from '@douyinfe/semi-icons';
 import { api, downloadFile } from '../../lib/http';
 import { useAuth } from '../../lib/auth';
@@ -99,6 +99,12 @@ export default function DataFlywheelPage() {
     const [evalRunning, setEvalRunning] = useState(false);
     const [selectedEvalRun, setSelectedEvalRun] = useState(null);
 
+    // Historical backfill drawer
+    const [backfillOpen, setBackfillOpen] = useState(false);
+    const [backfillUseLLM, setBackfillUseLLM] = useState(false);
+    const [backfillChannelId, setBackfillChannelId] = useState('');
+    const [backfillBusy, setBackfillBusy] = useState(false);
+
     const overview = useResource(() => api.get('/flywheel/overview'), []);
     const candidates = useResource(
         () => api.get('/flywheel/candidates', {
@@ -150,6 +156,32 @@ export default function DataFlywheelPage() {
         evalCases.reload();
         evalRuns.reload();
     }, [candidates, evalCases, evalRuns, overview, routing]);
+
+    const handleRunBackfill = async () => {
+        setBackfillBusy(true);
+        try {
+            const res = await api.post('/flywheel/backfill', {
+                use_llm: backfillUseLLM,
+                ai_channel_id: backfillUseLLM ? backfillChannelId : ''
+            });
+            toastSuccess(t(
+                'flywheel.backfillSuccess',
+                {
+                    created: res?.candidates_created || 0,
+                    refined: res?.candidates_refined || 0,
+                    outcomes: res?.tool_outcomes_backfilled || 0,
+                    attributed: res?.findings_attributed || 0
+                },
+                '历史存量同步完成：新增草稿 {{created}} · 精炼 {{refined}} · 路由样本 +{{outcomes}} · 漏洞归因 {{attributed}}'
+            ));
+            setBackfillOpen(false);
+            reloadAll();
+        } catch (err) {
+            toastError(err);
+        } finally {
+            setBackfillBusy(false);
+        }
+    };
 
     const openCandidateDrawer = useCallback(async (row) => {
         try {
@@ -411,38 +443,42 @@ export default function DataFlywheelPage() {
         {
             title: t('flywheel.colKind', null, '类型'),
             dataIndex: 'item_kind',
-            width: 90,
+            width: 82,
             render: v => <Tag size="small">{v}</Tag>
         },
         {
             title: t('flywheel.colTitle', null, '条目名称'),
             dataIndex: 'title',
-            render: (v, r) => <span>{v || r.item_id}</span>
+            ellipsis: true,
+            render: (v, r) => {
+                const label = v || r.item_id || '—';
+                return <span title={label}>{label}</span>;
+            }
         },
         {
             title: t('flywheel.colUtility', null, '贝叶斯效用分'),
             dataIndex: 'utility_score',
-            width: 120,
+            width: 98,
             render: v => <strong>{Number(v || 0.5).toFixed(3)}</strong>
         },
         {
             title: t('flywheel.colOutcomes', null, '真阳 / 误报 / 曝光'),
             key: 'outcomes',
-            width: 150,
+            width: 128,
             render: (_, r) => `${r.confirmed_outcomes || 0} / ${r.fp_outcomes || 0} / ${r.exposures || 0}`
         },
         {
             title: t('flywheel.colHealth', null, '状态'),
             dataIndex: 'health_status',
-            width: 115,
+            width: 102,
             render: v => healthTag(t, v)
         },
-        {
+        ...(canWrite ? [{
             title: t('common.actions', null, '操作'),
             key: 'actions',
-            width: 190,
-            render: (_, r) => canWrite ? (
-                <Space spacing={4}>
+            width: 162,
+            render: (_, r) => (
+                <Space spacing={2}>
                     <Button size="small" theme="borderless" onClick={() => handleItemFeedback(r, 'upvote')}>
                         👍 {r.manual_upvotes || 0}
                     </Button>
@@ -459,15 +495,16 @@ export default function DataFlywheelPage() {
                         </Button>
                     )}
                 </Space>
-            ) : null
-        }
+            )
+        }] : [])
     ];
+    const metricScrollX = 82 + 168 + 98 + 128 + 102 + (canWrite ? 162 : 0);
 
     const candidateColumns = [
         {
             title: t('flywheel.colTargetKind', null, '形态'),
             dataIndex: 'target_kind',
-            width: 110,
+            width: 152,
             render: (v, r) => (
                 <Space spacing={4}>
                     <Tag size="small" color={v === 'skill' ? 'purple' : 'blue'}>
@@ -582,17 +619,18 @@ export default function DataFlywheelPage() {
                     : (v ? <Text size="small">{v}</Text> : <Text type="tertiary" size="small">{t('flywheel.autoGenerated', null, '按阈值自动装配')}</Text>)
             )
         },
-        {
+        ...(canWrite ? [{
             title: t('common.actions', null, '操作'),
             key: 'actions',
             width: 110,
-            render: (_, r) => canWrite ? (
+            render: (_, r) => (
                 <Button size="small" icon={<IconEdit />} onClick={() => setRoutingEditor({ ...r })}>
                     {t('flywheel.configure', null, '调优')}
                 </Button>
-            ) : null
-        }
+            )
+        }] : [])
     ];
+    const routingScrollX = 180 + 160 + 90 + 130 + 160 + 100 + 210 + (canWrite ? 110 : 0);
 
     const redactionReport = useMemo(
         () => safeParseJSON(selectedCand?.redaction_report_json, {}),
@@ -611,19 +649,55 @@ export default function DataFlywheelPage() {
         [selectedEvalRun?.details_json]
     );
 
+    const hasUnbackfilledHistoricalFindings = Boolean(
+        !overview.loading &&
+        canWrite &&
+        ((ov.confirmed_findings || 0) + (ov.false_positive_findings || 0) > 0) &&
+        ((ov.draft_candidates || 0) + (ov.published_candidates || 0) === 0) &&
+        ((ov.tracked_tool_outcomes || 0) === 0)
+    );
+
     return (
         <div className="flywheel-page">
             <PageHeader
                 title={t('flywheel.pageTitle', null, '数据飞轮')}
                 description={t('flywheel.pageDesc', null, '汇聚真实执行回执与五维对抗复核信号，驱动知识/Skill 自进化、工具战术路由优化及 SFT/DPO 轨迹蒸馏与离线回归评测。')}
                 extra={(
-                    <Button icon={<IconRefresh />} onClick={reloadAll}>
-                        {t('common.refresh', null, '刷新')}
-                    </Button>
+                    <Space wrap>
+                        {canWrite && (
+                            <Button icon={<IconSync />} loading={backfillBusy} onClick={() => setBackfillOpen(true)}>
+                                {t('flywheel.backfillBtn', null, '同步历史存量')}
+                            </Button>
+                        )}
+                        <Button icon={<IconRefresh />} onClick={reloadAll}>
+                            {t('common.refresh', null, '刷新')}
+                        </Button>
+                    </Space>
                 )}
             />
 
             <ErrorBanner error={overview.error} onRetry={overview.reload} />
+            {hasUnbackfilledHistoricalFindings && (
+                <Banner
+                    type="info"
+                    bordered
+                    closeIcon={null}
+                    description={(
+                        <Space wrap align="center">
+                            <span>
+                                {t(
+                                    'flywheel.backfillPendingBanner',
+                                    null,
+                                    '检测到存量已裁决漏洞尚未沉淀至数据飞轮，可一键回填历史漏洞经验、工具战术路由画像与知识/Skill 效用归因。'
+                                )}
+                            </span>
+                            <Button size="small" theme="solid" type="primary" icon={<IconSync />} onClick={() => setBackfillOpen(true)}>
+                                {t('flywheel.backfillNowBtn', null, '立即激活存量沉淀')}
+                            </Button>
+                        </Space>
+                    )}
+                />
+            )}
             <StatGrid metrics={metrics} columns={4} />
 
             <Tabs type="line" activeKey={activeTab} onChange={setActiveTab}>
@@ -637,6 +711,7 @@ export default function DataFlywheelPage() {
                                 rowKey="period"
                                 pagination={false}
                                 size="small"
+                                scroll={{ x: 730 }}
                                 dataSource={Array.isArray(ov.trends) ? ov.trends : []}
                                 emptyText={t('flywheel.noTrendsYet', null, '暂无已裁决漏洞周期统计，在漏洞管理中确认漏洞或判误报后自动生成趋势')}
                                 columns={[
@@ -674,6 +749,7 @@ export default function DataFlywheelPage() {
                                     rowKey={r => `${r.item_kind}:${r.item_id}`}
                                     pagination={false}
                                     size="small"
+                                    scroll={{ x: metricScrollX }}
                                     dataSource={Array.isArray(ov.top_items) ? ov.top_items : []}
                                     columns={metricColumns}
                                 />
@@ -687,6 +763,7 @@ export default function DataFlywheelPage() {
                                     rowKey={r => `${r.item_kind}:${r.item_id}`}
                                     pagination={false}
                                     size="small"
+                                    scroll={{ x: metricScrollX }}
                                     dataSource={Array.isArray(ov.review_items) ? ov.review_items : []}
                                     emptyText={t('flywheel.noLowUtility', null, '当前无高误报预警条目')}
                                     columns={metricColumns}
@@ -709,6 +786,7 @@ export default function DataFlywheelPage() {
                             <DataTable
                                 rowKey="id"
                                 loading={candidates.loading}
+                                scroll={{ x: 1060 }}
                                 dataSource={Array.isArray(candidates.data?.items) ? candidates.data.items : []}
                                 onRefresh={candidates.reload}
                                 pagination={{
@@ -767,6 +845,7 @@ export default function DataFlywheelPage() {
                             <DataTable
                                 rowKey={r => `${r.tech_fingerprint}::${r.tool_name}`}
                                 loading={routing.loading}
+                                scroll={{ x: routingScrollX }}
                                 dataSource={Array.isArray(routing.data?.items) ? routing.data.items : []}
                                 onRefresh={routing.reload}
                                 toolbar={(
@@ -854,11 +933,26 @@ export default function DataFlywheelPage() {
                                 <DataTable
                                     rowKey="id"
                                     size="small"
+                                    scroll={{ x: canWrite ? 480 : 410 }}
                                     loading={evalCases.loading}
                                     dataSource={Array.isArray(evalCases.data?.items) ? evalCases.data.items : []}
                                     onRefresh={evalCases.reload}
                                     columns={[
-                                        { title: t('flywheel.colTitle', null, '用例标题'), dataIndex: 'title' },
+                                        {
+                                            title: t('flywheel.colTitle', null, '用例标题'),
+                                            dataIndex: 'title',
+                                            render: (val, rec) => {
+                                                const cp = safeParseJSON(rec.ladder_checkpoints_json, null);
+                                                return (
+                                                    <Space spacing={6}>
+                                                        <span>{val}</span>
+                                                        {cp?.source_tier_reached ? (
+                                                            <Tag size="small" color="cyan">{cp.source_tier_reached}</Tag>
+                                                        ) : null}
+                                                    </Space>
+                                                );
+                                            }
+                                        },
                                         { title: t('flywheel.colCategory', null, '分类'), dataIndex: 'vulnerability_type', width: 125 },
                                         {
                                             title: t('flywheel.colExpected', null, '标准答案'),
@@ -870,14 +964,14 @@ export default function DataFlywheelPage() {
                                                 </Tag>
                                             )
                                         },
-                                        {
+                                        ...(canWrite ? [{
                                             title: t('common.actions', null, '操作'),
                                             key: 'actions',
                                             width: 70,
-                                            render: (_, r) => canWrite ? (
+                                            render: (_, r) => (
                                                 <Button size="small" type="danger" theme="borderless" icon={<IconDelete />} onClick={() => handleDeleteEvalCase(r)} />
-                                            ) : null
-                                        }
+                                            )
+                                        }] : [])
                                     ]}
                                 />
                             </SectionCard>
@@ -920,6 +1014,7 @@ export default function DataFlywheelPage() {
                                 <DataTable
                                     rowKey="id"
                                     size="small"
+                                    scroll={{ x: 480 }}
                                     loading={evalRuns.loading}
                                     dataSource={Array.isArray(evalRuns.data?.items) ? evalRuns.data.items : []}
                                     onRefresh={evalRuns.reload}
@@ -947,6 +1042,12 @@ export default function DataFlywheelPage() {
                                             dataIndex: 'fp_rejection_rate',
                                             width: 90,
                                             render: v => <strong>{pct(v)}</strong>
+                                        },
+                                        {
+                                            title: t('flywheel.colCapabilityScore'),
+                                            dataIndex: 'avg_capability_score',
+                                            width: 95,
+                                            render: v => <strong>{`${Number(v || 0).toFixed(1)}`}</strong>
                                         },
                                         {
                                             title: 'Avg Token',
@@ -1155,6 +1256,25 @@ export default function DataFlywheelPage() {
                                 {
                                     label: t('flywheel.avgTurnsTokens', null, '平均轮次 / 平均 Token'),
                                     value: `${selectedEvalRun.avg_turns} / ${formatNumber(Math.round(selectedEvalRun.avg_tokens || 0))} Tokens`
+                                },
+                                {
+                                    label: t('flywheel.colCapabilityScore'),
+                                    value: `${Number(selectedEvalRun.avg_capability_score || 0).toFixed(1)} / 100`
+                                },
+                                {
+                                    label: t('flywheel.tierDistribution'),
+                                    value: (() => {
+                                        const dist = safeParseJSON(selectedEvalRun.tier_distribution_json, {});
+                                        return (
+                                            <Space spacing={6} wrap>
+                                                {['T1', 'T2', 'T3', 'T4', 'T5', 'T0'].map(tier => (
+                                                    <Tag key={tier} size="small" color={Number(dist?.[tier]) > 0 ? 'cyan' : 'grey'}>
+                                                        {`${tier}: ${Number(dist?.[tier] || 0)}`}
+                                                    </Tag>
+                                                ))}
+                                            </Space>
+                                        );
+                                    })()
                                 }
                             ]}
                         />
@@ -1162,9 +1282,20 @@ export default function DataFlywheelPage() {
                             rowKey="case_id"
                             size="small"
                             pagination={false}
+                            scroll={{ x: 640 }}
                             dataSource={Array.isArray(selectedRunDetails) ? selectedRunDetails : []}
                             columns={[
                                 { title: t('flywheel.colTitle', null, '用例'), dataIndex: 'title' },
+                                {
+                                    title: t('flywheel.colTierReached'),
+                                    dataIndex: 'tier_reached',
+                                    width: 105,
+                                    render: (tier, rec) => (
+                                        <Tag size="small" color={tier === 'T1' ? 'green' : tier === 'T2' ? 'cyan' : 'amber'}>
+                                            {`${tier || 'T0'} (${Number(rec.capability_score || 0).toFixed(0)})`}
+                                        </Tag>
+                                    )
+                                },
                                 { title: t('flywheel.colExpected', null, '标准答案'), dataIndex: 'expected_verdict', width: 100 },
                                 { title: t('flywheel.colPredicted', null, '模型判定'), dataIndex: 'predicted_verdict', width: 100 },
                                 {
@@ -1182,6 +1313,58 @@ export default function DataFlywheelPage() {
                         />
                     </div>
                 )}
+            </Drawer>
+
+            {/* Historical Backfill Drawer */}
+            <Drawer
+                visible={backfillOpen}
+                width={480}
+                title={t('flywheel.backfillDrawerTitle', null, '同步历史存量至数据飞轮')}
+                onCancel={() => { if (!backfillBusy) setBackfillOpen(false); }}
+                onOk={handleRunBackfill}
+                okText={t('flywheel.startBackfill', null, '开始同步沉淀')}
+                confirmLoading={backfillBusy}
+            >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                    <Text type="secondary" size="small">
+                        {t(
+                            'flywheel.backfillDesc',
+                            null,
+                            '幂等扫描历史已确认/已判误报漏洞、对话与深度测评工具执行回执、知识检索日志及 Skill/项目经验曝光记录，自动补齐候选经验池、工具战术路由画像与效用归因榜。已发布或已人工审阅的条目不会被覆盖。'
+                        )}
+                    </Text>
+                    <Checkbox
+                        checked={backfillUseLLM}
+                        onChange={e => setBackfillUseLLM(Boolean(e.target.checked))}
+                    >
+                        {t('flywheel.backfillUseLLM', null, '使用 AI 模型精炼候选经验草稿（可选）')}
+                    </Checkbox>
+                    {!backfillUseLLM ? (
+                        <Text type="tertiary" size="small">
+                            {t(
+                                'flywheel.backfillZeroTokenHint',
+                                null,
+                                '默认关闭：采用零 Token 结构化模板 + 确定性脱敏门禁秒级生成候选草稿，不额外消耗模型额度。'
+                            )}
+                        </Text>
+                    ) : (
+                        <div className="flywheel-field">
+                            <Text type="tertiary" size="small">
+                                {t(
+                                    'flywheel.backfillLLMHint',
+                                    null,
+                                    '开启后将调用下方 AI 通道对新增历史漏洞及未人工审阅的草稿进行方法论精炼，耗时随存量漏洞数增加。'
+                                )}
+                            </Text>
+                            <Select
+                                value={backfillChannelId}
+                                onChange={setBackfillChannelId}
+                                optionList={channelOptions}
+                                style={{ width: '100%' }}
+                            />
+                        </div>
+                    )}
+                </div>
             </Drawer>
         </div>
     );

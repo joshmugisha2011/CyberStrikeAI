@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Banner, Button, Input, Space, Switch, Table, Tag, Typography } from '@douyinfe/semi-ui';
+import { Banner, Button, Input, Select, Space, Switch, Table, Tag, Typography } from '@douyinfe/semi-ui';
 import { api } from '../../../lib/http';
 import { useAuth } from '../../../lib/auth';
 import { useT } from '../../../lib/i18n';
@@ -12,7 +12,7 @@ export default function OperationsSection() {
     const { hasPermission, hasGlobalPermission } = useAuth();
     const canRead = hasPermission('config:read'), canWrite = hasGlobalPermission('config:write');
     const resource = useResource(() => api.get('/config/operations'), [], { skip: !canRead });
-    const [form, setForm] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(null), [status, setStatus] = useState(null), [health, setHealth] = useState(null), [healthBusy, setHealthBusy] = useState(false);
+    const [form, setForm] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState(null), [status, setStatus] = useState(null), [health, setHealth] = useState(null), [healthBusy, setHealthBusy] = useState(false), [customNetOpen, setCustomNetOpen] = useState(false);
     useEffect(() => { if (resource.data) setForm(resource.data); }, [resource.data]);
     if (!canRead) return <PermissionBanner permission="config:read" />;
     if (resource.loading) return <LoadingBlock />;
@@ -91,7 +91,42 @@ export default function OperationsSection() {
                 </label>
                 <label className="settings-field">
                     {t('operations.sandboxNetwork', null, 'Docker 网络')}
-                    <Input value={form.sandbox?.network || 'none'} disabled={locked} onChange={v => sandbox('network', v)} />
+                    {(() => {
+                        const presetNetworks = ['none', 'egress_enforced', 'bridge'];
+                        const currentNet = form.sandbox?.network || 'none';
+                        const isCustom = customNetOpen || !presetNetworks.includes(currentNet);
+                        return (
+                            <>
+                                <Select
+                                    value={isCustom ? '__custom__' : currentNet}
+                                    disabled={locked}
+                                    style={{ width: '100%' }}
+                                    optionList={[
+                                        { value: 'none', label: 'none' },
+                                        { value: 'egress_enforced', label: t('operations.networkEgressEnforced') },
+                                        { value: 'bridge', label: 'bridge' },
+                                        { value: '__custom__', label: t('operations.networkCustom') }
+                                    ]}
+                                    onChange={v => {
+                                        if (v === '__custom__') {
+                                            setCustomNetOpen(true);
+                                        } else {
+                                            setCustomNetOpen(false);
+                                            sandbox('network', v);
+                                        }
+                                    }}
+                                />
+                                {isCustom && (
+                                    <Input
+                                        style={{ marginTop: 8 }}
+                                        value={currentNet}
+                                        disabled={locked}
+                                        onChange={v => sandbox('network', v)}
+                                    />
+                                )}
+                            </>
+                        );
+                    })()}
                 </label>
                 {[
                     ['memory_mib', t('operations.sandboxMemory', null, '内存上限 MiB')],
@@ -153,6 +188,19 @@ export default function OperationsSection() {
                         <Tag color={health.sandbox?.available ? 'green' : 'grey'}>
                             {health.sandbox?.available ? t('operations.dockerAvailable') : t('operations.dockerUnavailable')} ({health.sandbox?.network_mode || 'none'})
                         </Tag>
+                        {health.egress_gateway && (
+                            <Tag color={health.egress_gateway.listening ? 'cyan' : 'grey'}>
+                                {t('operations.healthEgressGw', {
+                                    addr: health.egress_gateway.listening ? `127.0.0.1:${health.egress_gateway.listen_port}` : 'idle',
+                                    tokens: health.egress_gateway.active_tokens || 0
+                                })}
+                            </Tag>
+                        )}
+                        {health.pty_sessions && (
+                            <Tag color="purple">
+                                {t('operations.healthPtySessions', { count: health.pty_sessions.active_sessions || 0 })}
+                            </Tag>
+                        )}
                         <Tag color="indigo">
                             {t('operations.healthNoise', {
                                 hosts: health.noise_governor?.active_hosts || 0,
