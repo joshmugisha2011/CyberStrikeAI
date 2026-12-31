@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"cyberstrike-ai/internal/assetenrich"
 	"cyberstrike-ai/internal/audit"
-	"cyberstrike-ai/internal/authctx"
 	"cyberstrike-ai/internal/config"
 	"cyberstrike-ai/internal/database"
 	"cyberstrike-ai/internal/egressgw"
@@ -19,9 +19,10 @@ import (
 	"cyberstrike-ai/internal/sandbox"
 	"cyberstrike-ai/internal/security"
 	"cyberstrike-ai/internal/webresearch"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
-	"time"
 )
 
 type OperationsHandler struct {
@@ -29,6 +30,7 @@ type OperationsHandler struct {
 	Research    *webresearch.Service
 	Governor    *project.NoiseGovernor
 	Egress      *egressgw.Gateway
+	Enrich      *assetenrich.Engine
 	ExternalMCP *mcp.ExternalMCPManager
 	DB          *database.DB
 	Config      *ConfigHandler
@@ -65,11 +67,17 @@ func (h *ConfigHandler) InitOperations(db *database.DB) error {
 			return ops.resolveNoiseProfile(ctx)
 		},
 	}
+	caDir := ""
+	if dbPath := strings.TrimSpace(db.DBPath()); dbPath != "" && dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
+		caDir = filepath.Join(filepath.Dir(dbPath), "egress_ca")
+	}
 	egw := egressgw.New(egressgw.Options{
 		DB:               db,
 		Evidence:         store,
 		Governor:         gov,
 		AllowPrivateHTTP: func() bool { return store.Config().AllowPrivateHTTP },
+		MITMEnabled:      func() bool { return store.Config().Sandbox.EgressMITMEnabled },
+		MITMCADir:        caDir,
 		NoiseResolver: func(ctx context.Context, b egressgw.ScopeBinding) string {
 			c := evidence.WithIdentity(ctx, evidence.Identity{
 				OwnerID:        b.OwnerUserID,
@@ -81,6 +89,17 @@ func (h *ConfigHandler) InitOperations(db *database.DB) error {
 	})
 	egressgw.SetDefault(egw)
 	ops.Egress = egw
+
+	enrichEng := assetenrich.New(assetenrich.Options{
+		DB:               db,
+		Governor:         gov,
+		Enabled:          func() bool { return store.Config().AssetEnrichEnabled },
+		HTTPProbeEnabled: func() bool { return store.Config().AssetEnrichHTTPProbe },
+		AllowPrivateHTTP: func() bool { return store.Config().AllowPrivateHTTP },
+	})
+	assetenrich.SetDefault(enrichEng)
+	ops.Enrich = enrichEng
+	db.SetAssetUpsertHook(enrichEng.Enqueue)
 
 	base := h.config.Agent.WorkspaceRootDir
 	if base == "" {
@@ -491,12 +510,6 @@ func (h *OperationsHandler) record(c *gin.Context, action, message string, detai
 	if h.Config.audit != nil {
 		h.Config.audit.Record(c, audit.Entry{Category: "operations", Action: action, Message: message, Result: "success", Detail: detail})
 	}
-}
-
-// identityForRuntime establishes ownership from host context, never from model output.
-func identityForRuntime(ctx context.Context, conversation string) evidence.Identity {
-	p, _ := authctx.PrincipalFromContext(ctx)
-	return evidence.Identity{OwnerID: p.UserID, ConversationID: conversation, ProjectID: mcp.MCPProjectIDFromContext(ctx), ExecutionID: mcp.MCPExecutionIDFromContext(ctx)}
 }
 
 func (h *OperationsHandler) SandboxStatus(c *gin.Context) {

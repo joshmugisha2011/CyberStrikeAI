@@ -13,6 +13,8 @@ import { toastError, toastSuccess, toastWarning } from '../../components/ui';
 import ProjectFormModal from '../projects/project-form';
 import ArchiveLedgerDrawer from '../../features/conversation-archive/ArchiveLedgerDrawer';
 import AgentTerminalDrawer, { useAgentTerminalSessions } from '../../components/AgentTerminalDrawer';
+import { PaneResizer, useResizableWidth } from '../../components/PaneResizer';
+import SideQuestionDrawer, { stripBtwPrefix } from '../../components/SideQuestionDrawer';
 import ActiveTasksBar, { FINAL_TASK_STATUSES } from './ActiveTasksBar';
 import ChatHeader from './ChatHeader';
 import ChatSettings from './ChatSettings';
@@ -117,6 +119,7 @@ export default function Page() {
     const [plan, setPlan] = useState(EMPTY_PLAN);
     const [planLoading, setPlanLoading] = useState(false);
     const [planOpen, setPlanOpen] = useState(false);
+    const [sideQuestion, setSideQuestion] = useState({ open: false, initialQuestion: '' });
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const narrow = useMediaQuery('(max-width: 900px)');
 
@@ -645,7 +648,18 @@ export default function Page() {
         });
     }, [conversationId, setStoredProfile]);
 
+    const sendSideQuestionFromComposer = useCallback(rawText => {
+        if (!conversationId) return;
+        const cleaned = stripBtwPrefix(rawText);
+        updateComposer(conversationId, current => ({ ...current, draft: '' }));
+        setSideQuestion({ open: true, initialQuestion: cleaned });
+    }, [conversationId, updateComposer]);
+
     const submit = useCallback(() => {
+        if (conversationId && /^\s*\/btw(?:\s|$)/i.test(draft || '')) {
+            sendSideQuestionFromComposer(draft);
+            return;
+        }
         if (!canWrite || !canExecute || sending || backgroundRunning || checkingRun || projectSaving || model.waitingForChannel || !roleResolved) return;
         const text = draft.trim();
         if (!text && !attachments.length) {
@@ -686,7 +700,7 @@ export default function Page() {
             ...model.request,
             hitl: !conversationId && canDecideHitl ? draftHitl || undefined : undefined
         });
-    }, [agentProfileRequest, attachments, backgroundRunning, canWrite, canExecute, canDecideHitl, checkingRun, conversationId, draft, draftHitl, mode, model, newProjectId, projectSaving, resetRun, role, roleResolved, run, sending, t, updateComposer]);
+    }, [agentProfileRequest, attachments, backgroundRunning, canWrite, canExecute, canDecideHitl, checkingRun, conversationId, draft, draftHitl, mode, model, newProjectId, projectSaving, resetRun, role, roleResolved, run, sendSideQuestionFromComposer, sending, t, updateComposer]);
 
     // 漏洞页创建复测分支后跳转过来：自动发出服务端已解析的复测提示词（一键执行）。
     const retestAutoSentRef = useRef(new Set());
@@ -877,6 +891,11 @@ export default function Page() {
         conversationId ? loadDetail(conversationId, { force: true }) : null
     ), [conversationId, loadDetail]);
     const [terminalDrawer, setTerminalDrawer] = useState({ open: false, sessionId: '' });
+    const sidebarPane = useResizableWidth('csai-chat-sidebar-width', {
+        defaultWidth: 272,
+        minWidth: 220,
+        maxWidth: 460
+    });
     const termSessions = useAgentTerminalSessions({
         conversationId,
         enabled: Boolean(conversationId),
@@ -885,7 +904,18 @@ export default function Page() {
 
     return (
         <div className="chat-page">
-            {!narrow && <aside className="chat-sidebar">{sidebar}</aside>}
+            {!narrow && (
+                <aside className="chat-sidebar" style={{ '--chat-sidebar-width': `${sidebarPane.width}px` }}>
+                    {sidebar}
+                    <PaneResizer
+                        width={sidebarPane.width}
+                        minWidth={sidebarPane.minWidth}
+                        maxWidth={sidebarPane.maxWidth}
+                        onResize={sidebarPane.setWidth}
+                        onReset={sidebarPane.resetWidth}
+                    />
+                </aside>
+            )}
             <section className="chat-main">
                 <ChatHeader
                     projectName={conversationProjectName}
@@ -904,6 +934,7 @@ export default function Page() {
                     totalTerminalCount={termSessions.totalCount}
                     takeoverCount={termSessions.takeoverCount}
                     onOpenTerminals={() => setTerminalDrawer({ open: true, sessionId: '' })}
+                    onOpenSideQuestion={conversationId ? () => setSideQuestion({ open: true, initialQuestion: '' }) : undefined}
                     onRefresh={() => {
                         reloadActiveTasks.current?.({ silent: true, force: true });
                         reloadConversations.current?.();
@@ -1013,6 +1044,8 @@ export default function Page() {
                         uploading={attachments.filter(item => item.uploading).length}
                         archived={Boolean(conversationId && conversation?.archived)}
                         onRestore={conversation ? () => toggleArchive(conversation) : undefined}
+                        canAskSideQuestion={Boolean(conversationId && canExecute)}
+                        onSendSideQuestion={sendSideQuestionFromComposer}
                     />
                 </div>
             </section>
@@ -1071,6 +1104,15 @@ export default function Page() {
                 initialSessionId={terminalDrawer.sessionId}
                 onClose={() => setTerminalDrawer({ open: false, sessionId: '' })}
                 onSessionsChanged={() => termSessions.reload({ silent: true })}
+            />
+            <SideQuestionDrawer
+                visible={sideQuestion.open && Boolean(conversationId)}
+                scopeType="conversation"
+                conversationId={conversationId}
+                canAsk={canExecute}
+                initialQuestion={sideQuestion.initialQuestion}
+                onConsumedInitialQuestion={() => setSideQuestion(prev => ({ ...prev, initialQuestion: '' }))}
+                onClose={() => setSideQuestion({ open: false, initialQuestion: '' })}
             />
         </div>
     );
